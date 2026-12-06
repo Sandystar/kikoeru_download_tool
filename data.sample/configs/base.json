@@ -1,0 +1,43 @@
+{
+  "language": "zh-CN",
+  "theme": "dark",
+  "log_level": "info",
+  "log_retention_days": 7,
+  "asmr": {
+    "api_base_url": "",
+    "username": "",
+    "password": "",
+    "page_size": 100,
+    "request_timeout_seconds": 30,
+    "tracks_version": 2,
+    "endpoints": {
+      "login": "",
+      "playlists": "",
+      "playlist_works": "",
+      "work_info": "",
+      "tracks": "",
+      "search": ""
+    }
+  },
+  "download": {
+    "path_template": "{year}/{code}",
+    "unknown_year_folder": "unknown-year",
+    "archive_path": "./data/downloaded_archive.txt",
+    "scan_local_before_download": true,
+    "overwrite_existing": false,
+    "save_metadata_json": true,
+    "file_timeout_seconds": 120,
+    "chunk_size_bytes": 1048576,
+    "append_archive_on_success": true,
+    "stop_on_error": false,
+    "dry_run": false,
+    "targets": []
+  },
+  "scheduler": {
+    "enabled": false,
+    "mode": "interval",
+    "interval_minutes": 360,
+    "daily_time": "03:00",
+    "cron_expression": "0 3 * * *"
+  }
+}

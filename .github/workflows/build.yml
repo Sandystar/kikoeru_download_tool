@@ -1,0 +1,131 @@
+name: Build & Release
+
+on:
+  push:
+    branches: ["main", "master"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract version from internal/version/version.go
+        id: ver
+        run: |
+          VER=$(grep -E 'const Version\s*=' internal/version/version.go | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Detected version: ${VER}"
+
+  build-windows:
+    needs: meta
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Build Windows portable package
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          $stage = "dist/kikoeru_download_tool-$env:APP_VERSION"
+          $zip = "dist/kikoeru_download_tool-$env:APP_VERSION.zip"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $env:CGO_ENABLED = "1"
+          go build -tags production -ldflags "-w -s -H windowsgui" -o "$stage/kikoeru_download_tool.exe" ./cmd/desktop
+          Copy-Item -Recurse -Force "data.sample" "$stage/data"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
+          Remove-Item -Recurse -Force $stage
+      - name: Upload Windows portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kikoeru_download_tool-${{ needs.meta.outputs.version }}-windows-amd64
+          path: dist/kikoeru_download_tool-${{ needs.meta.outputs.version }}.zip
+
+  build-server:
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Run Go unit tests
+        run: go test -v ./...
+      - name: Verify headless Linux server build
+        run: CGO_ENABLED=0 go build -tags server -ldflags "-w -s" -o dist/kikoeru_download_tool-server ./cmd/server
+
+  release:
+    needs: [meta, build-windows, build-server]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kikoeru_download_tool-${{ needs.meta.outputs.version }}-windows-amd64
+          path: release-assets
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.meta.outputs.version }}
+          name: kikoeru_download_tool v${{ needs.meta.outputs.version }}
+          generate_release_notes: true
+          files: release-assets/*.zip
+
+  docker:
+    needs: [meta, build-server]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Lowercase repository owner
+        id: repo
+        run: echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+      - name: Build and push multi-arch Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ steps.repo.outputs.owner }}/kikoeru_download_tool:latest
+            ghcr.io/${{ steps.repo.outputs.owner }}/kikoeru_download_tool:${{ needs.meta.outputs.version }}

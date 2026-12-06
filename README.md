@@ -1,0 +1,2 @@
+Kikoeru Download Tool
+个人用于同步下载某个网站音声资源的工具。

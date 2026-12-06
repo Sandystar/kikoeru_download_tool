@@ -1,0 +1,791 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"kikoeru_download_tool/internal/config"
+	"kikoeru_download_tool/internal/kikoeru"
+	"kikoeru_download_tool/internal/logger"
+	"kikoeru_download_tool/internal/version"
+)
+
+const maxLogHistory = 500
+
+// SystemInfo describes runtime environment and portable paths.
+type SystemInfo struct {
+	AppName     string `json:"app_name"`
+	DisplayName string `json:"display_name"`
+	Version     string `json:"version"`
+	Mode        string `json:"mode"` // "desktop" | "server"
+	OS          string `json:"os"`
+	Arch        string `json:"arch"`
+	DataDir     string `json:"data_dir"`
+	ConfigPath  string `json:"config_path"`
+	LogsDir     string `json:"logs_dir"`
+}
+
+// LogEntry is a single UI-facing log line retained in memory.
+type LogEntry struct {
+	Time    string `json:"time"`
+	Level   string `json:"level"`
+	Message string `json:"message"`
+}
+
+// ProgressSnapshot captures the live state of a running or recently finished download session.
+type ProgressSnapshot struct {
+	Running        bool                   `json:"running"`
+	DryRun         bool                   `json:"dry_run"`
+	Trigger        string                 `json:"trigger"`
+	TargetIndex    int                    `json:"target_index"`
+	TargetTotal    int                    `json:"target_total"`
+	TargetName     string                 `json:"target_name"`
+	TargetFound    int                    `json:"target_found"`
+	TargetPending  int                    `json:"target_pending"`
+	TargetSkipped  int                    `json:"target_skipped"`
+	WorkIndex      int                    `json:"work_index"`
+	WorkTotal      int                    `json:"work_total"`
+	WorkCode       string                 `json:"work_code"`
+	WorkTitle      string                 `json:"work_title"`
+	WorkRelease    string                 `json:"work_release"`
+	FileIndex      int                    `json:"file_index"`
+	FileCount      int                    `json:"file_count"`
+	FileName       string                 `json:"file_name"`
+	FileDownloaded int64                  `json:"file_downloaded"`
+	FileTotal      *int64                 `json:"file_total"`
+	SpeedBPS       float64                `json:"speed_bps"`
+	LastStats      *kikoeru.SessionStats  `json:"last_stats"`
+	LastOK         *bool                  `json:"last_ok"`
+	LastCancelled  bool                   `json:"last_cancelled"`
+	LastError      string                 `json:"last_error"`
+	DryRunPending  []kikoeru.DryRunGroup  `json:"dry_run_pending"`
+	LocalScan      *LocalScanSummary      `json:"local_scan"`
+}
+
+// LocalScanSummary summarizes the latest pre-download local scan.
+type LocalScanSummary struct {
+	ScannedDirs   int    `json:"scanned_dirs"`
+	LocalFound    int    `json:"local_found"`
+	NewlyArchived int    `json:"newly_archived"`
+	TotalArchived int    `json:"total_archived"`
+	ScannedAt     string `json:"scanned_at"`
+}
+
+// StatusResponse bundles current progress, recent logs, and scheduler status.
+type StatusResponse struct {
+	Progress  ProgressSnapshot        `json:"progress"`
+	Logs      []LogEntry              `json:"logs"`
+	Scheduler kikoeru.SchedulerStatus `json:"scheduler"`
+}
+
+// CustomDownloadRequest defines a one-off custom download task.
+type CustomDownloadRequest struct {
+	RootPath          string   `json:"root_path"`
+	Mode              string   `json:"mode"` // "playlist" | "tag"
+	Values            []string `json:"values"`
+	PathTemplate      string   `json:"path_template"`
+	UnknownYearFolder string   `json:"unknown_year_folder"`
+	ArchivePath       string   `json:"archive_path"`
+	DryRun            *bool    `json:"dry_run"`
+}
+
+// DirectoryEntry represents one directory in the server-side directory browser.
+type DirectoryEntry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// DirectoryListResponse is returned by ListDirectory for Web/Docker path picking.
+type DirectoryListResponse struct {
+	CurrentPath string           `json:"current_path"`
+	ParentPath  string           `json:"parent_path"`
+	Entries     []DirectoryEntry `json:"entries"`
+}
+
+// ActionResult is a simple uniform result object.
+type ActionResult struct {
+	OK      bool   `json:"ok"`
+	Message string `json:"message,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+// CronValidationResult reports cron validation outcome and next run time.
+type CronValidationResult struct {
+	Valid     bool   `json:"valid"`
+	CronSpec  string `json:"cron_spec"`
+	NextRunAt string `json:"next_run_at,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// AppService encapsulates all core business logic, independent of Desktop/Web transport.
+type AppService struct {
+	mode       string
+	dataDir    string
+	cfgMgr     *config.Manager
+	log        *logger.Logger
+	scheduler  *kikoeru.Scheduler
+
+	mu          sync.Mutex
+	running     bool
+	cancelFunc  context.CancelFunc
+	progress    ProgressSnapshot
+	logHistory  []LogEntry
+	subscribers map[int]chan map[string]any
+	nextSubID   int
+
+	// Optional hook injected by desktop mode for native folder picker; nil in server mode.
+	NativeDirPicker func() (string, error)
+}
+
+// NewAppService initializes the service layer and starts the scheduler if configured.
+func NewAppService(mode, dataDir string, cfgMgr *config.Manager, log *logger.Logger) *AppService {
+	s := &AppService{
+		mode:        mode,
+		dataDir:     dataDir,
+		cfgMgr:      cfgMgr,
+		log:         log,
+		subscribers: make(map[int]chan map[string]any),
+		progress: ProgressSnapshot{
+			DryRunPending: []kikoeru.DryRunGroup{},
+		},
+		logHistory: make([]LogEntry, 0, 64),
+	}
+
+	s.scheduler = kikoeru.NewScheduler(func() {
+		s.handleScheduledTrigger()
+	})
+
+	cfg := cfgMgr.GetConfig()
+	if err := s.scheduler.ApplyConfig(cfg.Scheduler); err != nil {
+		log.Slog().Warn("failed to initialize scheduler", "err", err)
+	}
+	return s
+}
+
+// Close releases background resources cleanly.
+func (s *AppService) Close() {
+	s.scheduler.Stop()
+	s.mu.Lock()
+	if s.cancelFunc != nil {
+		s.cancelFunc()
+	}
+	s.mu.Unlock()
+}
+
+// GetSystemInfo returns version, runtime mode, and portable paths.
+func (s *AppService) GetSystemInfo() SystemInfo {
+	return SystemInfo{
+		AppName:     version.AppName,
+		DisplayName: version.DisplayName,
+		Version:     version.Version,
+		Mode:        s.mode,
+		OS:          runtime.GOOS,
+		Arch:        runtime.GOARCH,
+		DataDir:     s.dataDir,
+		ConfigPath:  s.cfgMgr.FilePath(),
+		LogsDir:     config.GetLogsDir(s.dataDir),
+	}
+}
+
+// GetConfig returns the current persisted configuration.
+func (s *AppService) GetConfig() config.AppConfig {
+	return s.cfgMgr.GetConfig()
+}
+
+// UpdateConfig validates, persists, and live-applies configuration changes.
+func (s *AppService) UpdateConfig(next config.AppConfig) (config.AppConfig, error) {
+	saved, err := s.cfgMgr.UpdateConfig(next)
+	if err != nil {
+		return config.AppConfig{}, err
+	}
+	s.log.UpdateSettings(saved.LogLevel, saved.LogRetentionDays)
+	if schedErr := s.scheduler.ApplyConfig(saved.Scheduler); schedErr != nil {
+		s.log.Slog().Warn("scheduler config error after update", "err", schedErr)
+	}
+	s.broadcast(map[string]any{
+		"type":      "scheduler_updated",
+		"scheduler": s.scheduler.Status(),
+	})
+	return saved, nil
+}
+
+// TestConnection verifies ASMR API login with the supplied AsmrConfig.
+func (s *AppService) TestConnection(asmr config.AsmrConfig) ActionResult {
+	tmp := config.DefaultConfig()
+	tmp.Asmr = asmr
+	if err := tmp.NormalizeAndValidate(); err != nil {
+		return ActionResult{OK: false, Error: err.Error()}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	client := kikoeru.NewAsmrClient(tmp.Asmr)
+	if err := client.Login(ctx); err != nil {
+		return ActionResult{OK: false, Error: fmt.Sprintf("连接失败：%v", err)}
+	}
+	user := tmp.Asmr.Username
+	if user == "" {
+		user = "(未填写用户名)"
+	}
+	return ActionResult{OK: true, Message: fmt.Sprintf("登录成功：%s", user)}
+}
+
+// GetStatus returns the full live snapshot (progress + recent logs + scheduler).
+func (s *AppService) GetStatus() StatusResponse {
+	s.mu.Lock()
+	prog := s.progress
+	logsCopy := append([]LogEntry{}, s.logHistory...)
+	s.mu.Unlock()
+	return StatusResponse{
+		Progress:  prog,
+		Logs:      logsCopy,
+		Scheduler: s.scheduler.Status(),
+	}
+}
+
+// ClearLogs clears the in-memory UI log buffer.
+func (s *AppService) ClearLogs() ActionResult {
+	s.mu.Lock()
+	s.logHistory = s.logHistory[:0]
+	s.mu.Unlock()
+	return ActionResult{OK: true}
+}
+
+// StartBatch starts a download session for the selected preset target names.
+func (s *AppService) StartBatch(names []string) ActionResult {
+	cfg := s.cfgMgr.GetConfig()
+	wanted := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		if trimmed := strings.TrimSpace(n); trimmed != "" {
+			wanted[trimmed] = struct{}{}
+		}
+	}
+
+	var specs []kikoeru.TargetSpec
+	for _, t := range cfg.Download.Targets {
+		if _, ok := wanted[t.Name]; !ok {
+			continue
+		}
+		spec, err := s.targetToSpec(t)
+		if err != nil {
+			return ActionResult{OK: false, Error: fmt.Sprintf("目标「%s」配置有误：%v", t.Name, err)}
+		}
+		specs = append(specs, spec)
+	}
+	if len(specs) == 0 {
+		return ActionResult{OK: false, Error: "请至少勾选一个下载目标"}
+	}
+
+	scanDirs := s.collectAllScanDirs(cfg.Download.Targets, nil)
+	return s.startSession(cfg.Asmr, cfg.Download, specs, scanDirs, "manual")
+}
+
+// StartCustom starts a one-off custom download task without modifying base.json.
+func (s *AppService) StartCustom(req CustomDownloadRequest) ActionResult {
+	cfg := s.cfgMgr.GetConfig()
+	rootPath := strings.TrimSpace(req.RootPath)
+	if rootPath == "" {
+		return ActionResult{OK: false, Error: "请填写自定义下载的保存路径"}
+	}
+
+	var cleanValues []string
+	for _, v := range req.Values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			cleanValues = append(cleanValues, trimmed)
+		}
+	}
+	if len(cleanValues) == 0 {
+		return ActionResult{OK: false, Error: "请至少填写一个播放列表链接或标签值"}
+	}
+
+	spec := kikoeru.TargetSpec{
+		Name:     "自定义下载",
+		RootPath: config.ResolvePathRelativeToBase(s.dataDir, rootPath),
+	}
+	switch strings.TrimSpace(req.Mode) {
+	case "playlist":
+		for _, v := range cleanValues {
+			id, err := kikoeru.ExtractPlaylistID(v)
+			if err != nil {
+				return ActionResult{OK: false, Error: err.Error()}
+			}
+			spec.PlaylistIDs = append(spec.PlaylistIDs, id)
+		}
+	case "tag":
+		spec.Tags = cleanValues
+	default:
+		return ActionResult{OK: false, Error: "未知下载模式，请选择播放列表或标签"}
+	}
+
+	dlCfg := cfg.Download
+	if strings.TrimSpace(req.PathTemplate) != "" {
+		dlCfg.PathTemplate = strings.TrimSpace(req.PathTemplate)
+	}
+	if strings.TrimSpace(req.UnknownYearFolder) != "" {
+		dlCfg.UnknownYearFolder = strings.TrimSpace(req.UnknownYearFolder)
+	}
+	if strings.TrimSpace(req.ArchivePath) != "" {
+		dlCfg.ArchivePath = strings.TrimSpace(req.ArchivePath)
+	}
+	if req.DryRun != nil {
+		dlCfg.DryRun = *req.DryRun
+	}
+
+	scanDirs := s.collectAllScanDirs(cfg.Download.Targets, []string{spec.RootPath})
+	return s.startSession(cfg.Asmr, dlCfg, []kikoeru.TargetSpec{spec}, scanDirs, "custom")
+}
+
+// StopDownload cancels the currently active download session.
+func (s *AppService) StopDownload() ActionResult {
+	s.mu.Lock()
+	running := s.running
+	cancel := s.cancelFunc
+	s.mu.Unlock()
+
+	if !running || cancel == nil {
+		return ActionResult{OK: false, Error: "当前没有进行中的下载任务"}
+	}
+	cancel()
+	s.appendLog("warn", "已发送停止信号，等待当前操作安全终止…")
+	return ActionResult{OK: true, Message: "正在停止任务"}
+}
+
+// ScanLocalNow triggers an immediate local folder verification & archive backfill.
+func (s *AppService) ScanLocalNow() (LocalScanSummary, error) {
+	cfg := s.cfgMgr.GetConfig()
+	archivePath := config.ResolvePathRelativeToBase(s.dataDir, cfg.Download.ArchivePath)
+	scanDirs := s.collectAllScanDirs(cfg.Download.Targets, nil)
+
+	merged, res, err := kikoeru.SyncLocalWorksToArchive(archivePath, scanDirs, cfg.Download.AppendArchiveOnSuccess)
+	summary := LocalScanSummary{
+		ScannedDirs:   res.ScannedDirs,
+		LocalFound:    len(res.FoundCodes),
+		NewlyArchived: len(res.NewlyArchived),
+		TotalArchived: len(merged),
+		ScannedAt:     time.Now().Format(time.RFC3339),
+	}
+
+	s.mu.Lock()
+	s.progress.LocalScan = &summary
+	s.mu.Unlock()
+
+	s.appendLog("info", fmt.Sprintf("手动本地校验完成：扫描 %d 个目录，发现 %d 个作品，补录 %d 条到存档（累计 %d 条）",
+		summary.ScannedDirs, summary.LocalFound, summary.NewlyArchived, summary.TotalArchived))
+	return summary, err
+}
+
+// GetSchedulerStatus returns the current scheduler status.
+func (s *AppService) GetSchedulerStatus() kikoeru.SchedulerStatus {
+	return s.scheduler.Status()
+}
+
+// ValidateCron validates a scheduler configuration and computes next run time.
+func (s *AppService) ValidateCron(cfg config.SchedulerConfig) CronValidationResult {
+	spec, next, err := kikoeru.ValidateCronSpec(cfg)
+	if err != nil {
+		return CronValidationResult{Valid: false, CronSpec: spec, Error: err.Error()}
+	}
+	return CronValidationResult{Valid: true, CronSpec: spec, NextRunAt: next}
+}
+
+// TriggerScheduledNow runs the scheduled targets immediately.
+func (s *AppService) TriggerScheduledNow() ActionResult {
+	return s.runScheduledTargets()
+}
+
+// ChooseDirectory invokes native picker in desktop mode; returns error in server mode.
+func (s *AppService) ChooseDirectory() (string, error) {
+	if s.NativeDirPicker == nil {
+		return "", fmt.Errorf("当前运行在网页模式，请使用目录浏览器或手动输入路径")
+	}
+	return s.NativeDirPicker()
+}
+
+// ListDirectory lists subdirectories of the given path for the Web/Docker directory browser.
+func (s *AppService) ListDirectory(rawPath string) (DirectoryListResponse, error) {
+	target := strings.TrimSpace(rawPath)
+	if target == "" {
+		if runtime.GOOS == "windows" {
+			target = filepath.Dir(s.dataDir)
+		} else {
+			if _, err := os.Stat("/downloads"); err == nil {
+				target = "/downloads"
+			} else {
+				target = "/"
+			}
+		}
+	}
+
+	absPath, err := filepath.Abs(target)
+	if err != nil {
+		return DirectoryListResponse{}, fmt.Errorf("无效路径：%w", err)
+	}
+	info, err := os.Stat(absPath)
+	if err != nil || !info.IsDir() {
+		return DirectoryListResponse{}, fmt.Errorf("目录不存在或无法访问：%s", absPath)
+	}
+
+	dirEntries, err := os.ReadDir(absPath)
+	if err != nil {
+		return DirectoryListResponse{}, fmt.Errorf("读取目录失败：%w", err)
+	}
+
+	entries := make([]DirectoryEntry, 0)
+	for _, de := range dirEntries {
+		if !de.IsDir() {
+			continue
+		}
+		name := de.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		entries = append(entries, DirectoryEntry{
+			Name: name,
+			Path: filepath.Join(absPath, name),
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+
+	parent := filepath.Dir(absPath)
+	if parent == absPath {
+		parent = ""
+	}
+
+	return DirectoryListResponse{
+		CurrentPath: absPath,
+		ParentPath:  parent,
+		Entries:     entries,
+	}, nil
+}
+
+// Subscribe registers an event listener (used by SSE in server mode and Wails Events in desktop mode).
+func (s *AppService) Subscribe() (int, <-chan map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := s.nextSubID
+	s.nextSubID++
+	ch := make(chan map[string]any, 128)
+	s.subscribers[id] = ch
+	return id, ch
+}
+
+// Unsubscribe removes a previously registered event listener.
+func (s *AppService) Unsubscribe(id int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ch, ok := s.subscribers[id]; ok {
+		delete(s.subscribers, id)
+		close(ch)
+	}
+}
+
+func (s *AppService) handleScheduledTrigger() {
+	res := s.runScheduledTargets()
+	if !res.OK {
+		s.scheduler.RecordRun("skipped", res.Error)
+		s.appendLog("warn", fmt.Sprintf("定时任务跳过：%s", res.Error))
+		s.broadcast(map[string]any{
+			"type":      "scheduler_updated",
+			"scheduler": s.scheduler.Status(),
+		})
+	}
+}
+
+func (s *AppService) runScheduledTargets() ActionResult {
+	cfg := s.cfgMgr.GetConfig()
+	var specs []kikoeru.TargetSpec
+	for _, t := range cfg.Download.Targets {
+		if !t.ScheduleEnabled {
+			continue
+		}
+		spec, err := s.targetToSpec(t)
+		if err != nil {
+			return ActionResult{OK: false, Error: fmt.Sprintf("目标「%s」配置有误：%v", t.Name, err)}
+		}
+		specs = append(specs, spec)
+	}
+	if len(specs) == 0 {
+		return ActionResult{OK: false, Error: "没有启用定时任务的预设目标"}
+	}
+	scanDirs := s.collectAllScanDirs(cfg.Download.Targets, nil)
+	return s.startSession(cfg.Asmr, cfg.Download, specs, scanDirs, "schedule")
+}
+
+func (s *AppService) startSession(
+	asmr config.AsmrConfig,
+	dlCfg config.DownloadConfig,
+	specs []kikoeru.TargetSpec,
+	scanDirs []string,
+	trigger string,
+) ActionResult {
+	s.mu.Lock()
+	if s.running {
+		s.mu.Unlock()
+		return ActionResult{OK: false, Error: "已有下载任务进行中，请先停止当前任务"}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.running = true
+	s.cancelFunc = cancel
+	s.progress = ProgressSnapshot{
+		Running:       true,
+		DryRun:        dlCfg.DryRun,
+		Trigger:       trigger,
+		TargetTotal:   len(specs),
+		DryRunPending: []kikoeru.DryRunGroup{},
+		LocalScan:     s.progress.LocalScan,
+	}
+	s.mu.Unlock()
+
+	archivePath := config.ResolvePathRelativeToBase(s.dataDir, dlCfg.ArchivePath)
+	engine := kikoeru.NewDownloadEngine(kikoeru.EngineOptions{
+		Asmr:        asmr,
+		Download:    dlCfg,
+		ArchivePath: archivePath,
+		ScanDirs:    scanDirs,
+		Targets:     specs,
+		Trigger:     trigger,
+		OnEvent:     s.handleEngineEvent,
+	})
+
+	go func() {
+		stats, ok, cancelled, errMsg := engine.Run(ctx)
+
+		s.mu.Lock()
+		s.running = false
+		s.cancelFunc = nil
+		s.mu.Unlock()
+
+		if trigger == "schedule" {
+			result := "ok"
+			summary := fmt.Sprintf("下载 %d · 跳过 %d · 失败 %d · 耗时 %.1fs",
+				stats.Downloaded, stats.Skipped, stats.Failed, stats.ElapsedSeconds)
+			if cancelled {
+				result = "cancelled"
+				summary = "定时任务已被手动取消"
+			} else if !ok {
+				result = "error"
+				if errMsg != "" {
+					summary = errMsg
+				}
+			}
+			s.scheduler.RecordRun(result, summary)
+			s.broadcast(map[string]any{
+				"type":      "scheduler_updated",
+				"scheduler": s.scheduler.Status(),
+			})
+		}
+	}()
+
+	return ActionResult{OK: true}
+}
+
+func (s *AppService) handleEngineEvent(payload map[string]any) {
+	evType, _ := payload["type"].(string)
+
+	s.mu.Lock()
+	switch evType {
+	case "log":
+		level, _ := payload["level"].(string)
+		msg, _ := payload["message"].(string)
+		s.appendLogLocked(level, msg)
+	case "local_scan_done":
+		s.progress.LocalScan = &LocalScanSummary{
+			ScannedDirs:   asInt(payload["scanned_dirs"]),
+			LocalFound:    asInt(payload["local_found"]),
+			NewlyArchived: asInt(payload["newly_archived"]),
+			TotalArchived: asInt(payload["total_archived"]),
+			ScannedAt:     time.Now().Format(time.RFC3339),
+		}
+	case "target_start":
+		s.progress.TargetIndex = asInt(payload["index"])
+		s.progress.TargetTotal = asInt(payload["total"])
+		s.progress.TargetName, _ = payload["name"].(string)
+		s.progress.TargetFound = 0
+		s.progress.TargetPending = 0
+		s.progress.TargetSkipped = 0
+		s.progress.WorkIndex = 0
+		s.progress.WorkTotal = 0
+		s.progress.WorkCode = ""
+		s.progress.WorkTitle = ""
+		s.progress.WorkRelease = ""
+		s.progress.FileIndex = 0
+		s.progress.FileCount = 0
+		s.progress.FileName = ""
+		s.progress.FileDownloaded = 0
+		s.progress.FileTotal = nil
+		s.progress.SpeedBPS = 0
+	case "target_scan_done":
+		s.progress.TargetFound = asInt(payload["found"])
+		s.progress.TargetPending = asInt(payload["pending"])
+		s.progress.TargetSkipped = asInt(payload["skipped_archived"])
+	case "work_start":
+		s.progress.WorkIndex = asInt(payload["index"])
+		s.progress.WorkTotal = asInt(payload["total"])
+		s.progress.WorkCode, _ = payload["code"].(string)
+		s.progress.WorkTitle, _ = payload["title"].(string)
+		s.progress.WorkRelease, _ = payload["release_date"].(string)
+		s.progress.FileIndex = 0
+		s.progress.FileCount = 0
+		s.progress.FileName = ""
+		s.progress.FileDownloaded = 0
+		s.progress.FileTotal = nil
+		s.progress.SpeedBPS = 0
+	case "work_files":
+		s.progress.FileCount = asInt(payload["count"])
+	case "file_start", "file_progress", "file_skip", "file_done":
+		s.progress.FileIndex = asInt(payload["index"])
+		s.progress.FileCount = asInt(payload["count"])
+		s.progress.FileName, _ = payload["name"].(string)
+		s.progress.FileDownloaded = asInt64(payload["downloaded_bytes"])
+		if ptr, ok := payload["total_bytes"].(*int64); ok {
+			s.progress.FileTotal = ptr
+		}
+		if spd, ok := payload["speed_bps"].(float64); ok {
+			s.progress.SpeedBPS = spd
+		}
+	case "session_done":
+		s.progress.Running = false
+		s.progress.SpeedBPS = 0
+		if st, ok := payload["stats"].(kikoeru.SessionStats); ok {
+			s.progress.LastStats = &st
+		}
+		if okVal, ok := payload["ok"].(bool); ok {
+			s.progress.LastOK = &okVal
+		}
+		if canc, ok := payload["cancelled"].(bool); ok {
+			s.progress.LastCancelled = canc
+		}
+		if errStr, ok := payload["error"].(string); ok {
+			s.progress.LastError = errStr
+		}
+		if groups, ok := payload["dry_run_pending"].([]kikoeru.DryRunGroup); ok {
+			s.progress.DryRunPending = groups
+		}
+	}
+	s.mu.Unlock()
+
+	if evType == "log" {
+		level, _ := payload["level"].(string)
+		msg, _ := payload["message"].(string)
+		switch level {
+		case "error":
+			s.log.Slog().Error(msg)
+		case "warn":
+			s.log.Slog().Warn(msg)
+		default:
+			s.log.Slog().Info(msg)
+		}
+	}
+
+	s.broadcast(payload)
+}
+
+func (s *AppService) appendLog(level, message string) {
+	s.mu.Lock()
+	entry := s.appendLogLocked(level, message)
+	s.mu.Unlock()
+
+	switch level {
+	case "error":
+		s.log.Slog().Error(message)
+	case "warn":
+		s.log.Slog().Warn(message)
+	default:
+		s.log.Slog().Info(message)
+	}
+	s.broadcast(map[string]any{
+		"type":    "log",
+		"time":    entry.Time,
+		"level":   entry.Level,
+		"message": entry.Message,
+	})
+}
+
+func (s *AppService) appendLogLocked(level, message string) LogEntry {
+	entry := LogEntry{
+		Time:    time.Now().Format("15:04:05"),
+		Level:   level,
+		Message: message,
+	}
+	if len(s.logHistory) >= maxLogHistory {
+		s.logHistory = append(s.logHistory[1:], entry)
+	} else {
+		s.logHistory = append(s.logHistory, entry)
+	}
+	return entry
+}
+
+func (s *AppService) broadcast(payload map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ch := range s.subscribers {
+		select {
+		case ch <- payload:
+		default:
+			// Drop if subscriber buffer is full to never block the download engine
+		}
+	}
+}
+
+func (s *AppService) targetToSpec(t config.DownloadTarget) (kikoeru.TargetSpec, error) {
+	var ids []string
+	for _, rawURL := range t.PlaylistURLs {
+		id, err := kikoeru.ExtractPlaylistID(rawURL)
+		if err != nil {
+			return kikoeru.TargetSpec{}, err
+		}
+		ids = append(ids, id)
+	}
+	return kikoeru.TargetSpec{
+		Name:        t.Name,
+		RootPath:    config.ResolvePathRelativeToBase(s.dataDir, t.RootPath),
+		PlaylistIDs: ids,
+		Tags:        append([]string{}, t.Tags...),
+	}, nil
+}
+
+func (s *AppService) collectAllScanDirs(targets []config.DownloadTarget, extra []string) []string {
+	dirs := make([]string, 0, len(targets)+len(extra))
+	for _, t := range targets {
+		if resolved := config.ResolvePathRelativeToBase(s.dataDir, t.RootPath); resolved != "" {
+			dirs = append(dirs, resolved)
+		}
+	}
+	dirs = append(dirs, extra...)
+	return dirs
+}
+
+func asInt(v any) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	default:
+		return 0
+	}
+}
+
+func asInt64(v any) int64 {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case float64:
+		return int64(n)
+	default:
+		return 0
+	}
+}

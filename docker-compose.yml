@@ -1,0 +1,15 @@
+services:
+  kikoeru_download_tool:
+    build: .
+    image: ghcr.io/sandystar/kikoeru_download_tool:latest
+    container_name: kikoeru_download_tool
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - TZ=Asia/Shanghai
+      - PORT=8080
+      - KIKOERU_DATA_DIR=/app/data
+    volumes:
+      - ./data:/app/data
+      - ./downloads:/downloads
