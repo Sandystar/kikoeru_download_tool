@@ -7,7 +7,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # Stage 2: Build headless Go server binary (no GUI/WebView dependencies)
-FROM golang:1.24-alpine AS backend-builder
+FROM golang:1.26-alpine AS backend-builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
