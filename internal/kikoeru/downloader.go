@@ -53,9 +53,9 @@ func NewLocalDownloader(asmrCfg config.AsmrConfig, dlCfg config.DownloadConfig, 
 	if timeout <= 0 {
 		timeout = 120 * time.Second
 	}
-	client, err := NewHTTPClient(timeout, proxyCfg)
+	client, err := NewStreamingHTTPClient(timeout, proxyCfg)
 	if err != nil {
-		client = &http.Client{Timeout: timeout}
+		client = &http.Client{}
 	}
 	return &LocalDownloader{
 		asmrCfg:    asmrCfg,

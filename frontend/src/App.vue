@@ -133,6 +133,7 @@ const schedulerStatus = ref<SchedulerStatus>({
 
 const saving = ref(false)
 const scanningLocal = ref(false)
+const cleaningIncomplete = ref(false)
 const toast = ref<{ ok: boolean; text: string } | null>(null)
 let toastTimer: number | null = null
 
@@ -343,6 +344,28 @@ async function handleScanLocal() {
   }
 }
 
+async function handleCleanIncomplete() {
+  cleaningIncomplete.value = true
+  try {
+    const res = await api.cleanIncompleteNow()
+    if (res.removed_dirs.length === 0) {
+      showToast(true, t('download.cleanIncompleteNone'))
+    } else {
+      showToast(
+        true,
+        t('download.cleanIncompleteDone', {
+          dirs: res.removed_dirs.length,
+          removed: res.archive_removed,
+        })
+      )
+    }
+  } catch (err) {
+    showToast(false, err instanceof Error ? err.message : String(err))
+  } finally {
+    cleaningIncomplete.value = false
+  }
+}
+
 async function handleClearLogs() {
   await api.clearLogs()
   logs.value = []
@@ -503,10 +526,12 @@ onUnmounted(() => {
           :progress="progress"
           :logs="logs"
           :scanning-local="scanningLocal"
+          :cleaning-incomplete="cleaningIncomplete"
           @start-batch="handleStartBatch"
           @start-custom="handleStartCustom"
           @stop="handleStop"
           @scan-local="handleScanLocal"
+          @clean-incomplete="handleCleanIncomplete"
           @clear-logs="handleClearLogs"
           @pick-directory="handlePickDirectory"
         />

@@ -105,6 +105,13 @@ export interface LocalScanSummary {
   scanned_at: string
 }
 
+export interface CleanIncompleteResult {
+  scanned_dirs: number
+  removed_dirs: string[]
+  removed_codes: string[]
+  archive_removed: number
+}
+
 export interface ProgressSnapshot {
   running: boolean
   dry_run: boolean

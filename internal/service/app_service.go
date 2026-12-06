@@ -476,6 +476,39 @@ func (s *AppService) ScanLocalNow() (LocalScanSummary, error) {
 	return summary, err
 }
 
+// CleanIncompleteNow removes incomplete/failed work directories across all target roots
+// and strips their codes from the archive file if present.
+func (s *AppService) CleanIncompleteNow() (kikoeru.CleanIncompleteResult, error) {
+	s.mu.Lock()
+	running := s.running
+	s.mu.Unlock()
+	if running {
+		return kikoeru.CleanIncompleteResult{}, fmt.Errorf("下载任务进行中，请先停止后再清理未完成文件")
+	}
+
+	cfg := s.cfgMgr.GetConfig()
+	archivePath := config.ResolvePathRelativeToBase(s.dataDir, cfg.Download.ArchivePath)
+	scanDirs := s.collectAllScanDirs(cfg.Download.Targets, nil)
+
+	res, err := kikoeru.CleanIncompleteWorks(scanDirs)
+	if err != nil {
+		return res, err
+	}
+	if len(res.RemovedCodes) > 0 {
+		if removedCount, rmErr := kikoeru.RemoveFromArchive(archivePath, res.RemovedCodes); rmErr == nil {
+			res.ArchiveRemoved = removedCount
+		}
+	}
+
+	if len(res.RemovedDirs) == 0 {
+		s.appendLog("info", fmt.Sprintf("清理未完成检查完毕：扫描 %d 个目录，未发现残余的失败/未完成作品", res.ScannedDirs))
+	} else {
+		s.appendLog("info", fmt.Sprintf("清理未完成完毕：删除 %d 个未完成目录（%s），同步从存档移除 %d 条记录",
+			len(res.RemovedDirs), strings.Join(res.RemovedCodes, ", "), res.ArchiveRemoved))
+	}
+	return res, nil
+}
+
 // GetSchedulerStatus returns the current scheduler status.
 func (s *AppService) GetSchedulerStatus() kikoeru.SchedulerStatus {
 	return s.scheduler.Status()

@@ -5,6 +5,7 @@ import {
   Play,
   Square,
   FolderSearch,
+  FolderX,
   ChevronDown,
   ChevronUp,
   Trash2,
@@ -19,6 +20,7 @@ const props = defineProps<{
   progress: ProgressSnapshot
   logs: LogEntry[]
   scanningLocal: boolean
+  cleaningIncomplete: boolean
 }>()
 
 const emit = defineEmits<{
@@ -29,6 +31,7 @@ const emit = defineEmits<{
   ): void
   (e: 'stop'): void
   (e: 'scan-local'): void
+  (e: 'clean-incomplete'): void
   (e: 'clear-logs'): void
   (e: 'pick-directory', currentPath: string, onPicked: (path: string) => void): void
 }>()
@@ -199,6 +202,14 @@ function formatSpeed(bps: number): string {
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
+          <button
+            class="btn text-xs"
+            :disabled="progress.running || cleaningIncomplete"
+            @click="emit('clean-incomplete')"
+          >
+            <FolderX class="h-3.5 w-3.5" />
+            {{ cleaningIncomplete ? t('download.cleaningIncomplete') : t('download.cleanIncomplete') }}
+          </button>
           <button
             class="btn text-xs"
             :disabled="progress.running || scanningLocal"

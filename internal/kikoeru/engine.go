@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"time"
 
 	"kikoeru_download_tool/internal/config"
@@ -395,6 +397,16 @@ func (e *DownloadEngine) downloadWork(
 	})
 	e.log("info", fmt.Sprintf("%s 共 %d 个文件，保存到 %s", meta.Code, len(files), dir))
 
+	// Write .downloading marker before touching any files so interrupted/failed downloads
+	// are never misidentified as completed works during local directory scans.
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return e.handleWorkError(item.Code, targetIndex, err)
+	}
+	markerPath := filepath.Join(dir, DownloadingMarker)
+	if err := os.WriteFile(markerPath, []byte(meta.Code+"\n"), 0o644); err != nil {
+		return e.handleWorkError(item.Code, targetIndex, err)
+	}
+
 	if err := downloader.SaveMetadata(dir, meta); err != nil {
 		e.log("warn", fmt.Sprintf("保存 metadata.json 失败：%v", err))
 	}
@@ -414,6 +426,9 @@ func (e *DownloadEngine) downloadWork(
 	if err != nil {
 		return e.handleWorkError(item.Code, targetIndex, err)
 	}
+
+	// All files succeeded: remove .downloading marker
+	_ = os.Remove(markerPath)
 
 	e.emit(map[string]any{
 		"type":         "work_done",

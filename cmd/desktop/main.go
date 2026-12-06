@@ -110,6 +110,10 @@ func (b *DesktopBridge) ScanLocalNow() (service.LocalScanSummary, error) {
 	return b.svc.ScanLocalNow()
 }
 
+func (b *DesktopBridge) CleanIncompleteNow() (kikoeru.CleanIncompleteResult, error) {
+	return b.svc.CleanIncompleteNow()
+}
+
 func (b *DesktopBridge) GetSchedulerStatus() kikoeru.SchedulerStatus {
 	return b.svc.GetSchedulerStatus()
 }

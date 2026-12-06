@@ -202,6 +202,14 @@ func registerAPI(mux *http.ServeMux, svc *service.AppService) {
 		}
 		writeJSON(w, http.StatusOK, summary)
 	})
+	mux.HandleFunc("/api/CleanIncompleteNow", func(w http.ResponseWriter, _ *http.Request) {
+		res, err := svc.CleanIncompleteNow()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
 	mux.HandleFunc("/api/GetSchedulerStatus", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, svc.GetSchedulerStatus())
 	})
