@@ -82,6 +82,10 @@ func (b *DesktopBridge) TestConnection(asmr config.AsmrConfig) service.ActionRes
 	return b.svc.TestConnection(asmr)
 }
 
+func (b *DesktopBridge) TestProxy(proxy config.ProxyConfig) service.ProxyTestResult {
+	return b.svc.TestProxy(proxy)
+}
+
 func (b *DesktopBridge) GetStatus() service.StatusResponse {
 	return b.svc.GetStatus()
 }

@@ -48,11 +48,17 @@ export interface SchedulerConfig {
   cron_expression: string
 }
 
+export interface ProxyConfig {
+  enabled: boolean
+  url: string
+}
+
 export interface AppConfig {
   language: string
   theme: 'dark' | 'light' | 'system'
   log_level: 'debug' | 'info' | 'warn' | 'error'
   log_retention_days: number
+  proxy: ProxyConfig
   asmr: AsmrConfig
   download: DownloadConfig
   scheduler: SchedulerConfig
@@ -148,6 +154,13 @@ export interface StatusResponse {
 export interface ActionResult {
   ok: boolean
   message?: string
+  error?: string
+}
+
+export interface ProxyTestResult {
+  ok: boolean
+  latency_ms: number
+  speed_bps: number
   error?: string
 }
 

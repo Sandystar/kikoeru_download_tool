@@ -47,6 +47,10 @@ const config = ref<AppConfig>({
   theme: 'dark',
   log_level: 'info',
   log_retention_days: 7,
+  proxy: {
+    enabled: false,
+    url: 'http://127.0.0.1:7890',
+  },
   asmr: {
     api_base_url: '',
     username: '',

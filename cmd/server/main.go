@@ -161,6 +161,14 @@ func registerAPI(mux *http.ServeMux, svc *service.AppService) {
 		}
 		writeJSON(w, http.StatusOK, svc.TestConnection(asmr))
 	})
+	mux.HandleFunc("/api/TestProxy", func(w http.ResponseWriter, r *http.Request) {
+		var proxy config.ProxyConfig
+		if err := decodeJSON(r, &proxy); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, svc.TestProxy(proxy))
+	})
 	mux.HandleFunc("/api/GetStatus", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, svc.GetStatus())
 	})

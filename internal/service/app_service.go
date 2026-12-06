@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -116,6 +118,14 @@ type ActionResult struct {
 	Error   string `json:"error,omitempty"`
 }
 
+// ProxyTestResult reports proxy connectivity, latency (ms), and download speed (bytes/sec).
+type ProxyTestResult struct {
+	OK        bool    `json:"ok"`
+	LatencyMS int64   `json:"latency_ms"`
+	SpeedBPS  float64 `json:"speed_bps"`
+	Error     string  `json:"error,omitempty"`
+}
+
 // CronValidationResult reports cron validation outcome and next run time.
 type CronValidationResult struct {
 	Valid     bool   `json:"valid"`
@@ -216,7 +226,7 @@ func (s *AppService) UpdateConfig(next config.AppConfig) (config.AppConfig, erro
 	return saved, nil
 }
 
-// TestConnection verifies ASMR API login with the supplied AsmrConfig.
+// TestConnection verifies ASMR API login with the supplied AsmrConfig using current proxy settings.
 func (s *AppService) TestConnection(asmr config.AsmrConfig) ActionResult {
 	tmp := config.DefaultConfig()
 	tmp.Asmr = asmr
@@ -226,7 +236,8 @@ func (s *AppService) TestConnection(asmr config.AsmrConfig) ActionResult {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	client := kikoeru.NewAsmrClient(tmp.Asmr)
+	cfg := s.cfgMgr.GetConfig()
+	client := kikoeru.NewAsmrClient(tmp.Asmr, cfg.Proxy)
 	if err := client.Login(ctx); err != nil {
 		return ActionResult{OK: false, Error: fmt.Sprintf("连接失败：%v", err)}
 	}
@@ -235,6 +246,90 @@ func (s *AppService) TestConnection(asmr config.AsmrConfig) ActionResult {
 		user = "(未填写用户名)"
 	}
 	return ActionResult{OK: true, Message: fmt.Sprintf("登录成功：%s", user)}
+}
+
+// TestProxy tests whether the given proxy URL is reachable, measuring RTT latency and download throughput.
+func (s *AppService) TestProxy(proxyCfg config.ProxyConfig) ProxyTestResult {
+	proxyURL := strings.TrimSpace(proxyCfg.URL)
+	if proxyURL == "" {
+		return ProxyTestResult{OK: false, Error: "代理地址不能为空"}
+	}
+	if !strings.HasPrefix(proxyURL, "http://") &&
+		!strings.HasPrefix(proxyURL, "https://") &&
+		!strings.HasPrefix(proxyURL, "socks5://") &&
+		!strings.HasPrefix(proxyURL, "socks5h://") {
+		return ProxyTestResult{OK: false, Error: "代理地址须以 http://、https:// 或 socks5:// 开头"}
+	}
+
+	// Force enabled=true for testing even before user toggles the switch on
+	testCfg := config.ProxyConfig{Enabled: true, URL: proxyURL}
+	client, err := kikoeru.NewHTTPClient(12*time.Second, testCfg)
+	if err != nil {
+		return ProxyTestResult{OK: false, Error: err.Error()}
+	}
+
+	// Step 1: Connectivity & latency probe
+	probeURLs := []string{
+		"https://cp.cloudflare.com/generate_204",
+		"https://www.gstatic.com/generate_204",
+	}
+	var latencyMS int64
+	var probeErr error
+	connected := false
+
+	for _, targetURL := range probeURLs {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		start := time.Now()
+		resp, err := client.Do(req)
+		elapsed := time.Since(start)
+		cancel()
+		if err != nil {
+			probeErr = err
+			continue
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+			latencyMS = elapsed.Milliseconds()
+			if latencyMS < 1 {
+				latencyMS = 1
+			}
+			connected = true
+			break
+		}
+		probeErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+
+	if !connected {
+		return ProxyTestResult{
+			OK:    false,
+			Error: fmt.Sprintf("代理连接失败：%v", probeErr),
+		}
+	}
+
+	// Step 2: Throughput probe (download 2MB via Cloudflare speed endpoint)
+	var speedBPS float64
+	speedCtx, speedCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer speedCancel()
+
+	speedReq, _ := http.NewRequestWithContext(speedCtx, http.MethodGet, "https://speed.cloudflare.com/__down?bytes=2097152", nil)
+	speedStart := time.Now()
+	speedResp, err := client.Do(speedReq)
+	if err == nil {
+		n, _ := io.Copy(io.Discard, speedResp.Body)
+		_ = speedResp.Body.Close()
+		dur := time.Since(speedStart).Seconds()
+		if n > 0 && dur > 0 {
+			speedBPS = float64(n) / dur
+		}
+	}
+
+	return ProxyTestResult{
+		OK:        true,
+		LatencyMS: latencyMS,
+		SpeedBPS:  speedBPS,
+	}
 }
 
 // GetStatus returns the full live snapshot (progress + recent logs + scheduler).
@@ -546,9 +641,11 @@ func (s *AppService) startSession(
 	s.mu.Unlock()
 
 	archivePath := config.ResolvePathRelativeToBase(s.dataDir, dlCfg.ArchivePath)
+	currentCfg := s.cfgMgr.GetConfig()
 	engine := kikoeru.NewDownloadEngine(kikoeru.EngineOptions{
 		Asmr:        asmr,
 		Download:    dlCfg,
+		Proxy:       currentCfg.Proxy,
 		ArchivePath: archivePath,
 		ScanDirs:    scanDirs,
 		Targets:     specs,

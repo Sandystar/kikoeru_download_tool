@@ -33,17 +33,19 @@ type AsmrClient struct {
 	token      string
 }
 
-// NewAsmrClient creates a new API client using the provided AsmrConfig.
-func NewAsmrClient(cfg config.AsmrConfig) *AsmrClient {
+// NewAsmrClient creates a new API client using the provided AsmrConfig and ProxyConfig.
+func NewAsmrClient(cfg config.AsmrConfig, proxyCfg config.ProxyConfig) *AsmrClient {
 	timeout := time.Duration(cfg.RequestTimeoutSeconds * float64(time.Second))
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
+	client, err := NewHTTPClient(timeout, proxyCfg)
+	if err != nil {
+		client = &http.Client{Timeout: timeout}
+	}
 	return &AsmrClient{
-		cfg: cfg,
-		httpClient: &http.Client{
-			Timeout: timeout,
-		},
+		cfg:        cfg,
+		httpClient: client,
 	}
 }
 

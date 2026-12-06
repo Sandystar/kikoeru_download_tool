@@ -65,12 +65,19 @@ type SchedulerConfig struct {
 	CronExpression  string `json:"cron_expression"`  // 5-field cron, used when mode == "cron"
 }
 
+// ProxyConfig controls outbound HTTP/SOCKS5 proxy routing.
+type ProxyConfig struct {
+	Enabled bool   `json:"enabled"`
+	URL     string `json:"url"`
+}
+
 // AppConfig is the unified configuration persisted in ./data/configs/base.json.
 type AppConfig struct {
 	Language         string          `json:"language"`
 	Theme            string          `json:"theme"` // "dark" | "light" | "system"
 	LogLevel         string          `json:"log_level"`
 	LogRetentionDays int             `json:"log_retention_days"`
+	Proxy            ProxyConfig     `json:"proxy"`
 	Asmr             AsmrConfig      `json:"asmr"`
 	Download         DownloadConfig  `json:"download"`
 	Scheduler        SchedulerConfig `json:"scheduler"`
@@ -84,6 +91,10 @@ func DefaultConfig() AppConfig {
 		Theme:            "dark",
 		LogLevel:         "info",
 		LogRetentionDays: 7,
+		Proxy: ProxyConfig{
+			Enabled: false,
+			URL:     "http://127.0.0.1:7890",
+		},
 		Asmr: AsmrConfig{
 			APIBaseURL:            "",
 			Username:              "",
@@ -145,6 +156,20 @@ func (c *AppConfig) NormalizeAndValidate() error {
 	}
 	if c.LogRetentionDays < 1 {
 		c.LogRetentionDays = def.LogRetentionDays
+	}
+
+	// Proxy settings
+	c.Proxy.URL = strings.TrimSpace(c.Proxy.URL)
+	if c.Proxy.URL == "" {
+		c.Proxy.URL = def.Proxy.URL
+	}
+	if c.Proxy.Enabled {
+		if !strings.HasPrefix(c.Proxy.URL, "http://") &&
+			!strings.HasPrefix(c.Proxy.URL, "https://") &&
+			!strings.HasPrefix(c.Proxy.URL, "socks5://") &&
+			!strings.HasPrefix(c.Proxy.URL, "socks5h://") {
+			return errors.New("proxy.url must start with http://, https://, or socks5://")
+		}
 	}
 
 	// ASMR settings

@@ -1,15 +1,13 @@
 services:
   kikoeru_download_tool:
-    build: .
     image: ghcr.io/sandystar/kikoeru_download_tool:latest
     container_name: kikoeru_download_tool
+    network_mode: host
     restart: unless-stopped
-    ports:
-      - "8080:8080"
     environment:
       - TZ=Asia/Shanghai
-      - PORT=8080
+      - PORT=2223
       - KIKOERU_DATA_DIR=/app/data
     volumes:
-      - ./data:/app/data
-      - ./downloads:/downloads
+      - /vol3/1000/Document/Download/KikoeruDownloadTool/Data:/app/data
+      - /vol3/1000/Document/Media/VoiceWork:/downloads

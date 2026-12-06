@@ -42,13 +42,14 @@ type EventCallback func(payload map[string]any)
 type EngineOptions struct {
 	Asmr              config.AsmrConfig
 	Download          config.DownloadConfig
+	Proxy             config.ProxyConfig
 	ArchivePath       string   // Resolved absolute path to archive file
 	ScanDirs          []string // Resolved union of all target root directories to scan before download
 	Targets           []TargetSpec
 	Trigger           string // "manual" | "custom" | "schedule"
 	OnEvent           EventCallback
-	ClientFactory     func(config.AsmrConfig) WorksClient
-	DownloaderFactory func(config.AsmrConfig, config.DownloadConfig) Downloader
+	ClientFactory     func(config.AsmrConfig, config.ProxyConfig) WorksClient
+	DownloaderFactory func(config.AsmrConfig, config.DownloadConfig, config.ProxyConfig) Downloader
 }
 
 // DownloadEngine executes a sequential download session emitting structured events.
@@ -59,13 +60,13 @@ type DownloadEngine struct {
 // NewDownloadEngine creates a DownloadEngine.
 func NewDownloadEngine(opts EngineOptions) *DownloadEngine {
 	if opts.ClientFactory == nil {
-		opts.ClientFactory = func(cfg config.AsmrConfig) WorksClient {
-			return NewAsmrClient(cfg)
+		opts.ClientFactory = func(cfg config.AsmrConfig, proxyCfg config.ProxyConfig) WorksClient {
+			return NewAsmrClient(cfg, proxyCfg)
 		}
 	}
 	if opts.DownloaderFactory == nil {
-		opts.DownloaderFactory = func(a config.AsmrConfig, d config.DownloadConfig) Downloader {
-			return NewLocalDownloader(a, d)
+		opts.DownloaderFactory = func(a config.AsmrConfig, d config.DownloadConfig, p config.ProxyConfig) Downloader {
+			return NewLocalDownloader(a, d, p)
 		}
 	}
 	if opts.Trigger == "" {
@@ -132,10 +133,10 @@ func (e *DownloadEngine) Run(ctx context.Context) (SessionStats, bool, bool, str
 	}
 
 	// Step 2: Login remote API
-	client := e.opts.ClientFactory(e.opts.Asmr)
+	client := e.opts.ClientFactory(e.opts.Asmr, e.opts.Proxy)
 	var downloader Downloader
 	if !e.opts.Download.DryRun {
-		downloader = e.opts.DownloaderFactory(e.opts.Asmr, e.opts.Download)
+		downloader = e.opts.DownloaderFactory(e.opts.Asmr, e.opts.Download, e.opts.Proxy)
 	}
 
 	e.log("info", "登录远程服务…")

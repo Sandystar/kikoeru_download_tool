@@ -48,17 +48,19 @@ type LocalDownloader struct {
 }
 
 // NewLocalDownloader constructs a LocalDownloader.
-func NewLocalDownloader(asmrCfg config.AsmrConfig, dlCfg config.DownloadConfig) *LocalDownloader {
+func NewLocalDownloader(asmrCfg config.AsmrConfig, dlCfg config.DownloadConfig, proxyCfg config.ProxyConfig) *LocalDownloader {
 	timeout := time.Duration(dlCfg.FileTimeoutSeconds * float64(time.Second))
 	if timeout <= 0 {
 		timeout = 120 * time.Second
 	}
+	client, err := NewHTTPClient(timeout, proxyCfg)
+	if err != nil {
+		client = &http.Client{Timeout: timeout}
+	}
 	return &LocalDownloader{
-		asmrCfg: asmrCfg,
-		dlCfg:   dlCfg,
-		httpClient: &http.Client{
-			Timeout: timeout,
-		},
+		asmrCfg:    asmrCfg,
+		dlCfg:      dlCfg,
+		httpClient: client,
 	}
 }
 

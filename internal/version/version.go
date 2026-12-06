@@ -2,7 +2,7 @@ package version
 
 // Version is the single source of truth for the application version.
 // Backend APIs, frontend display, build_windows.bat, and GitHub Actions all read this constant.
-const Version = "2.0.0"
+const Version = "2.0.1"
 
 // AppName is the canonical technical identifier of the application.
 const AppName = "kikoeru_download_tool"

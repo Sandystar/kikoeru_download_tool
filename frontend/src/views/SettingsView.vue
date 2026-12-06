@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Plus, Trash2, FolderOpen, Save, PlugZap, CheckCircle2, AlertCircle, ChevronDown, ChevronRight } from 'lucide-vue-next'
+import { Plus, Trash2, FolderOpen, Save, PlugZap, CheckCircle2, AlertCircle, ChevronDown, ChevronRight, Gauge } from 'lucide-vue-next'
 import { api } from '../api/client'
 import type { AppConfig } from '../types/api'
 
@@ -26,6 +26,8 @@ const draft = ref<AppConfig>(cloneConfig(props.config))
 const collapsedTargets = ref<Record<number, boolean>>({})
 const testingConn = ref(false)
 const connResult = ref<{ ok: boolean; text: string } | null>(null)
+const testingProxy = ref(false)
+const proxyResult = ref<{ ok: boolean; text: string } | null>(null)
 
 watch(
   () => props.config,
@@ -93,6 +95,39 @@ async function testConnection() {
     }
   } finally {
     testingConn.value = false
+  }
+}
+
+function formatSpeed(bps: number): string {
+  if (!bps || bps <= 0) return ''
+  const kbps = bps / 1024
+  if (kbps < 1024) return `${kbps.toFixed(1)} KB/s`
+  return `${(kbps / 1024).toFixed(2)} MB/s`
+}
+
+async function testProxy() {
+  testingProxy.value = true
+  proxyResult.value = null
+  try {
+    const res = await api.testProxy(draft.value.proxy)
+    if (res.ok) {
+      const speedText = formatSpeed(res.speed_bps)
+      proxyResult.value = {
+        ok: true,
+        text: speedText
+          ? t('settings.proxyOkWithSpeed', { ms: res.latency_ms, speed: speedText })
+          : t('settings.proxyOkNoSpeed', { ms: res.latency_ms }),
+      }
+    } else {
+      proxyResult.value = { ok: false, text: res.error || 'Failed' }
+    }
+  } catch (err) {
+    proxyResult.value = {
+      ok: false,
+      text: err instanceof Error ? err.message : String(err),
+    }
+  } finally {
+    testingProxy.value = false
   }
 }
 </script>
@@ -356,6 +391,52 @@ async function testConnection() {
             </label>
             <div class="min-w-0 flex-1">
               <input v-model.number="draft.asmr.tracks_version" type="number" min="1" class="input-base font-mono-num" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Network Proxy Section -->
+      <section class="panel px-5 py-4">
+        <h3 class="mb-2 text-xs font-semibold uppercase tracking-wider" style="color: var(--text-secondary)">
+          {{ t('settings.proxyTitle') }}
+        </h3>
+        <div class="flex flex-col divide-y divide-[var(--border-hairline)]">
+          <label class="flex cursor-pointer flex-col gap-2 py-3.5 sm:flex-row sm:items-center sm:gap-4">
+            <span class="text-xs font-medium sm:w-44 sm:shrink-0" style="color: var(--text-secondary)">
+              {{ t('settings.proxyEnabled') }}
+            </span>
+            <div class="flex min-w-0 flex-1 items-center gap-3">
+              <input v-model="draft.proxy.enabled" type="checkbox" class="h-4 w-4 shrink-0 accent-[var(--accent)]" />
+              <span class="text-xs" style="color: var(--text-muted)">{{ t('settings.proxyEnabledDesc') }}</span>
+            </div>
+          </label>
+
+          <div class="flex flex-col gap-2 py-3.5 sm:flex-row sm:items-start sm:gap-4">
+            <label class="text-xs font-medium sm:w-44 sm:shrink-0 sm:pt-2" style="color: var(--text-secondary)">
+              {{ t('settings.proxyUrl') }}
+            </label>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2">
+                <input
+                  v-model="draft.proxy.url"
+                  class="input-base font-mono-num"
+                  placeholder="http://127.0.0.1:7890"
+                />
+                <button type="button" class="btn shrink-0 text-xs" :disabled="testingProxy" @click="testProxy">
+                  <Gauge class="h-3.5 w-3.5" />
+                  {{ testingProxy ? t('settings.testingProxy') : t('settings.testProxy') }}
+                </button>
+              </div>
+              <div
+                v-if="proxyResult"
+                class="font-mono-num mt-2 flex items-center gap-1.5 text-xs"
+                :style="{ color: proxyResult.ok ? 'var(--status-ok)' : 'var(--status-err)' }"
+              >
+                <CheckCircle2 v-if="proxyResult.ok" class="h-3.5 w-3.5 shrink-0" />
+                <AlertCircle v-else class="h-3.5 w-3.5 shrink-0" />
+                <span>{{ proxyResult.text }}</span>
+              </div>
             </div>
           </div>
         </div>
