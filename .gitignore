@@ -1,25 +1,22 @@
 # Build outputs & binaries
 dist/
-build/bin/
+src/build/bin/
 *.exe
 *.dll
 *.so
 *.dylib
 
-# Runtime portable data (keep data.sample/ tracked!)
+# Runtime portable data (keep data.sample/ tracked)
 data/
 downloads/
 *.part
 *.log
 
 # Frontend
-frontend/node_modules/
-frontend/dist/
-frontend/.vite/
+src/frontend/node_modules/
+src/frontend/dist/
+src/frontend/.vite/
 *.tsbuildinfo
-
-# Local skills cache
-.skills/
 
 # Editor & OS files
 .idea/

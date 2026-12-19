@@ -17,10 +17,10 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - name: Extract version from internal/version/version.go
+      - name: Extract version from src/internal/version/version.go
         id: ver
         run: |
-          VER=$(grep -E 'const Version\s*=' internal/version/version.go | sed -E 's/.*"([^"]+)".*/\1/')
+          VER=$(grep -E 'const Version\s*=' src/internal/version/version.go | sed -E 's/.*"([^"]+)".*/\1/')
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "Detected version: ${VER}"
 
@@ -33,12 +33,12 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: src/frontend/package-lock.json
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: src/go.mod
       - name: Build frontend
-        working-directory: frontend
+        working-directory: src/frontend
         run: |
           npm ci
           npm run build
@@ -47,11 +47,15 @@ jobs:
         env:
           APP_VERSION: ${{ needs.meta.outputs.version }}
         run: |
-          $stage = "dist/kikoeru_download_tool-$env:APP_VERSION"
-          $zip = "dist/kikoeru_download_tool-$env:APP_VERSION.zip"
+          $root = (Get-Location).Path
+          $stage = Join-Path $root "dist/kikoeru_download_tool-$env:APP_VERSION"
+          $zip = Join-Path $root "dist/kikoeru_download_tool-$env:APP_VERSION.zip"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Push-Location "src"
           $env:CGO_ENABLED = "1"
           go build -tags production -ldflags "-w -s -H windowsgui" -o "$stage/kikoeru_download_tool.exe" ./cmd/desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
           Copy-Item -Recurse -Force "data.sample" "$stage/data"
           Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
           Remove-Item -Recurse -Force $stage
@@ -70,19 +74,21 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: src/frontend/package-lock.json
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: src/go.mod
       - name: Build frontend
-        working-directory: frontend
+        working-directory: src/frontend
         run: |
           npm ci
           npm run build
       - name: Run Go unit tests
+        working-directory: src
         run: go test -v ./...
       - name: Verify headless Linux server build
-        run: CGO_ENABLED=0 go build -tags server -ldflags "-w -s" -o dist/kikoeru_download_tool-server ./cmd/server
+        working-directory: src
+        run: CGO_ENABLED=0 go build -tags server -ldflags "-w -s" -o ../dist/kikoeru_download_tool-server ./cmd/server
 
   release:
     needs: [meta, build-windows, build-server]
@@ -97,7 +103,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.meta.outputs.version }}
-          name: kikoeru_download_tool v${{ needs.meta.outputs.version }}
+          name: Kikoeru DL v${{ needs.meta.outputs.version }}
           generate_release_notes: true
           files: release-assets/*.zip
 
@@ -124,6 +130,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: tool/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |

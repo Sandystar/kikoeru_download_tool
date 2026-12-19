@@ -1,2 +1,3 @@
-Kikoeru Download Tool
-个人用于同步下载某个网站音声资源的工具。
+# Kikoeru DL
+
+个人用于同步下载音声资源的工具（技术标识：`kikoeru_download_tool`）。

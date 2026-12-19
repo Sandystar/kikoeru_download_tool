@@ -1,2 +1,18 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Line endings are decided here, not by each machine's core.autocrlf.
+* text=auto eol=lf
+
+# Scripts that only run correctly with CRLF on Windows.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary: never convert line endings.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.zip binary
+*.exe binary
+*.dll binary
+*.so binary
+*.a binary

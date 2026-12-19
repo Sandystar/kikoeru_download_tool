@@ -1,0 +1,20 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "kikoeru_download_tool",
+  "outputfilename": "kikoeru_download_tool",
+  "frontend:install": "npm install",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "author": {
+    "name": "Sandystar",
+    "email": ""
+  },
+  "info": {
+    "companyName": "kikoeru_download_tool",
+    "productName": "Kikoeru DL",
+    "productVersion": "2.1.0",
+    "copyright": "Copyright (c) 2026",
+    "comments": "Kikoeru DL (kikoeru_download_tool)"
+  }
+}
